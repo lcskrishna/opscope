@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opscope"
+version = "0.1.0"
+description = "Capture every PyTorch operator a model runs (name, shapes, dtypes, devices) and turn the result into a deduplicated catalog and parametrized pytest skeletons. Works with vLLM (entry-point plugin), SGLang (PYTHONSTARTUP autoload), and plain PyTorch (programmatic API)."
+keywords = ["pytorch", "vllm", "sglang", "operators", "shapes", "testing", "dispatcher"]
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "general-soln" }]
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.entry-points."vllm.general_plugins"]
+opscope = "opscope.plugin:install"
+
+[project.scripts]
+opscope-merge = "opscope.merge:main"
+opscope-gen-tests = "opscope.gen_tests:main"
+opscope-summary = "opscope.summary:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-dir]
+"" = "src"

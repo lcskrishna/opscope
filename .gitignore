@@ -1,0 +1,61 @@
+# --- Python build / install artifacts ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+*.egg
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- Virtualenvs ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Test / coverage / cache ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+.tox/
+.nox/
+
+# --- IDE / editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# --- OpScope-specific runtime artifacts ---
+# Captured dumps and post-processed catalogs. These can grow into the
+# hundreds of MB per run; regenerate them locally instead of committing.
+# Default output dir is /tmp/opscope_dumps/<run_id> so it's outside the
+# repo, but any sample / example dirs inside the repo go through here.
+scripts/sample-output/
+op-dumps-example/
+op_dumps/
+opscope_dumps/
+*.trace.jsonl
+*.unique.jsonl
+catalog.json
+sample_catalog.json
+summary.json
+
+# Historical run logs (large, root-owned in this checkout).
+log.txt
+log*.txt
+
+# Generated tests are useful as examples but recreate quickly via
+# `opscope-gen-tests`. Drop the `!` line below if you want to vendor them.
+generated_tests/
+generated-tests/
