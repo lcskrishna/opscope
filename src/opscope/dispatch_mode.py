@@ -27,7 +27,7 @@ from typing import Any, Optional
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from opscope import step_counter
+from opscope import step_counter, triton_hook
 from opscope.config import Config, should_capture_rank
 from opscope.signature import (
     call_signature,
@@ -58,6 +58,21 @@ class ShapeDumpMode(TorchDispatchMode):
         self._seen_signatures: set = set()
         self._seen_lock = threading.Lock()
         self._capture_active = should_capture_rank(cfg)
+        self._triton_installed: bool = False
+
+    def __enter__(self):
+        out = super().__enter__()
+        if self.cfg.capture_triton and self._capture_active:
+            self._triton_installed = triton_hook.install_triton_hook(
+                self.cfg, self.writer
+            )
+        return out
+
+    def __exit__(self, *exc_info):
+        if self._triton_installed:
+            triton_hook.uninstall_triton_hook()
+            self._triton_installed = False
+        return super().__exit__(*exc_info)
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
@@ -125,10 +140,12 @@ class ShapeDumpMode(TorchDispatchMode):
         out: Any,
         step: int,
     ) -> dict:
+        # Field order is chosen for human readability when tailing/grepping
+        # JSONL: identity (`op`) first, then the call data (`args`/`kwargs`/
+        # `outputs`), then context (`rank`/`step`), and finally the
+        # timestamp. JSON parsers don't care about key order, so this is
+        # purely a UX choice for log readers.
         record: dict = {
-            "ts": time.time(),
-            "rank": self.cfg.rank,
-            "step": step,
             "op": op_name,
             "args": [
                 describe_value(a, record_strides=self.cfg.record_strides) for a in args
@@ -146,6 +163,10 @@ class ShapeDumpMode(TorchDispatchMode):
                 )
             except Exception:
                 record["outputs"] = []
+
+        record["rank"] = self.cfg.rank
+        record["step"] = step
+        record["ts"] = time.time()
 
         if self.cfg.capture_callsite:
             record["callsite"] = _find_user_callsite()

@@ -14,6 +14,10 @@ from opscope.summary import (
     summarize_catalog,
     summarize_directory,
 )
+from opscope.triton_hook import (
+    install_triton_hook,
+    uninstall_triton_hook,
+)
 
 __all__ = [
     "Config",
@@ -24,5 +28,7 @@ __all__ = [
     "summarize_catalog",
     "categorize_op",
     "format_summary_text",
+    "install_triton_hook",
+    "uninstall_triton_hook",
 ]
 __version__ = "0.1.0"

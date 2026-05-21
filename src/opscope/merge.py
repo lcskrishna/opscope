@@ -60,7 +60,13 @@ def _record_signature(record: dict) -> tuple:
     args_sig = tuple(norm(a) for a in record.get("args", []))
     kwargs = record.get("kwargs", {}) or {}
     kwargs_sig = tuple(sorted((k, norm(v)) for k, v in kwargs.items()))
-    return (record.get("op", ""), args_sig, kwargs_sig)
+    # `kind` keeps triton launches from accidentally collapsing with same-named
+    # dispatcher ops; `grid` (if present) ensures different launch shapes of
+    # the same kernel land in different catalog entries.
+    record_kind = record.get("kind", "op")
+    grid = record.get("grid")
+    grid_key: Any = tuple(grid) if isinstance(grid, list) else grid
+    return (record.get("op", ""), record_kind, args_sig, kwargs_sig, grid_key)
 
 
 def merge_directory(in_dir: str, source: str = "auto") -> dict:
@@ -88,7 +94,7 @@ def merge_directory(in_dir: str, source: str = "auto") -> dict:
                 sig = _record_signature(record)
                 op_bucket = catalog.setdefault(op, {})
                 if sig not in op_bucket:
-                    op_bucket[sig] = {
+                    entry = {
                         "args": record.get("args", []),
                         "kwargs": record.get("kwargs", {}),
                         "outputs": record.get("outputs", []),
@@ -99,12 +105,24 @@ def merge_directory(in_dir: str, source: str = "auto") -> dict:
                         },
                         "count": 1,
                     }
+                    if record.get("kind") == "triton":
+                        entry["kind"] = "triton"
+                        if record.get("grid") is not None:
+                            entry["grid"] = record.get("grid")
+                        if record.get("meta") is not None:
+                            entry["meta"] = record.get("meta")
+                    op_bucket[sig] = entry
                 else:
                     op_bucket[sig]["count"] += 1
 
     ops_out: dict[str, list[dict]] = {}
+    triton_ops_count = 0
+    triton_sigs_count = 0
     for op, bucket in catalog.items():
         ops_out[op] = list(bucket.values())
+        if op.startswith("triton::"):
+            triton_ops_count += 1
+            triton_sigs_count += len(bucket)
 
     return {
         "schema": "opscope.catalog/1",
@@ -114,6 +132,8 @@ def merge_directory(in_dir: str, source: str = "auto") -> dict:
         "skipped_lines": skipped,
         "unique_ops": len(ops_out),
         "unique_signatures": sum(len(v) for v in ops_out.values()),
+        "triton_kernels": triton_ops_count,
+        "triton_signatures": triton_sigs_count,
         "ops": ops_out,
     }
 

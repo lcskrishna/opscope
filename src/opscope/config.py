@@ -89,6 +89,8 @@ class Config:
     record_strides: bool = True
     record_outputs: bool = True
 
+    capture_triton: bool = True
+
     rank: int = 0
     run_id: str = field(default_factory=lambda: time.strftime("%Y%m%d_%H%M%S"))
 
@@ -138,6 +140,7 @@ def load_config_from_env() -> Config:
         flush_every=_env_int("OPSCOPE_FLUSH_EVERY", 256),
         record_strides=_env_bool("OPSCOPE_RECORD_STRIDES", default=True),
         record_outputs=_env_bool("OPSCOPE_RECORD_OUTPUTS", default=True),
+        capture_triton=_env_bool("OPSCOPE_CAPTURE_TRITON", default=True),
         rank=_detect_rank(),
         run_id=run_id,
     )

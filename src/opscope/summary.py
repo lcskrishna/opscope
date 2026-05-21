@@ -26,6 +26,7 @@ CATEGORY_PRIMS = "prims"
 CATEGORY_C = "_C"
 CATEGORY_VLLM = "vllm"
 CATEGORY_AITER = "aiter"
+CATEGORY_TRITON = "triton"
 CATEGORY_OTHER = "other"
 
 
@@ -40,6 +41,8 @@ def categorize_op(op: str) -> str:
         return CATEGORY_VLLM
     if op.startswith("aiter::"):
         return CATEGORY_AITER
+    if op.startswith("triton::"):
+        return CATEGORY_TRITON
     return CATEGORY_OTHER
 
 
