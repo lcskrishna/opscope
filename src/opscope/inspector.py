@@ -336,6 +336,29 @@ class ModelOpInspector:
         )
 
     @classmethod
+    def attach_to_atom_architecture(
+        cls,
+        architecture: str,
+        *,
+        method: str = "forward",
+        out_dir: Optional[str] = None,
+        **inspector_kwargs: Any,
+    ) -> "ModelOpInspector":
+        """Resolve an ATOM architecture name (e.g. `DeepseekV3ForCausalLM`)
+        through `atom.plugin.register._ATOM_SUPPORTED_MODELS` and attach the
+        inspector. ATOM is the ROCm/AiTer Optimized Model runtime
+        (https://github.com/ROCm/ATOM).
+        """
+        module_path, class_name = _resolve_atom_architecture(architecture)
+        return cls.attach_to_model_class(
+            module_path,
+            class_name,
+            method=method,
+            out_dir=out_dir,
+            **inspector_kwargs,
+        )
+
+    @classmethod
     def attach_to_architecture(
         cls,
         architecture: str,
@@ -345,11 +368,11 @@ class ModelOpInspector:
         out_dir: Optional[str] = None,
         **inspector_kwargs: Any,
     ) -> "ModelOpInspector":
-        """Framework-agnostic dispatcher: tries vLLM and SGLang resolvers.
+        """Framework-agnostic dispatcher: tries the runtime registries in turn.
 
-        `framework` may be one of ``"auto"``, ``"vllm"``, or ``"sglang"``.
-        ``"auto"`` tries vLLM first, then SGLang, returning the first
-        successful attach.
+        `framework` may be one of ``"auto"``, ``"vllm"``, ``"sglang"``, or
+        ``"atom"``. ``"auto"`` probes vLLM, then SGLang, then ATOM, returning
+        the first successful attach.
         """
         framework = framework.lower().strip()
         errors: list[Exception] = []
@@ -359,8 +382,10 @@ class ModelOpInspector:
             order = ["vllm"]
         elif framework == "sglang":
             order = ["sglang"]
+        elif framework == "atom":
+            order = ["atom"]
         else:
-            order = ["vllm", "sglang"]
+            order = ["vllm", "sglang", "atom"]
 
         for fw in order:
             try:
@@ -373,6 +398,13 @@ class ModelOpInspector:
                     )
                 if fw == "sglang":
                     return cls.attach_to_sglang_architecture(
+                        architecture,
+                        method=method,
+                        out_dir=out_dir,
+                        **inspector_kwargs,
+                    )
+                if fw == "atom":
+                    return cls.attach_to_atom_architecture(
                         architecture,
                         method=method,
                         out_dir=out_dir,
@@ -502,6 +534,57 @@ def _resolve_sglang_architecture(architecture: str) -> tuple[str, str]:
     raise LookupError(
         f"could not locate SGLang model class {architecture!r} via registry "
         f"or models package scan"
+    )
+
+
+def _resolve_atom_architecture(architecture: str) -> tuple[str, str]:
+    """Look up `(module_path, class_name)` for an ATOM model architecture.
+
+    ATOM (https://github.com/ROCm/ATOM) keeps its registry in
+    ``atom.plugin.register._ATOM_SUPPORTED_MODELS``: a plain
+    ``dict[str, type]``. We read it directly, then fall back to scanning the
+    ``atom.models`` package by attribute name (which is what we already do for
+    vLLM and SGLang).
+    """
+    last_err: Optional[Exception] = None
+    try:
+        register = importlib.import_module("atom.plugin.register")
+    except Exception as e:
+        last_err = e
+        register = None
+
+    if register is not None:
+        for attr in ("_ATOM_SUPPORTED_MODELS", "ATOM_SUPPORTED_MODELS"):
+            mapping = getattr(register, attr, None)
+            if isinstance(mapping, dict) and architecture in mapping:
+                cls_obj = mapping[architecture]
+                if isinstance(cls_obj, type):
+                    mod = getattr(cls_obj, "__module__", None)
+                    name = getattr(cls_obj, "__name__", architecture)
+                    if mod:
+                        return mod, name
+                module_path, class_name = _parse_registry_value(
+                    cls_obj, architecture
+                )
+                if module_path:
+                    return module_path, class_name
+
+    try:
+        models_pkg = importlib.import_module("atom.models")
+    except Exception as e:
+        if last_err is None:
+            last_err = e
+        raise RuntimeError(
+            f"could not import atom.models (is ATOM installed?): {last_err}"
+        ) from last_err
+
+    found = _scan_models_package(models_pkg, "atom.models", architecture)
+    if found is not None:
+        return found
+
+    raise LookupError(
+        f"could not locate ATOM model class {architecture!r} via "
+        f"atom.plugin.register._ATOM_SUPPORTED_MODELS or atom.models scan"
     )
 
 

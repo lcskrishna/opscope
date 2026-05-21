@@ -263,6 +263,172 @@ def test_autoload_installs_from_env(tmp_path, monkeypatch):
     assert (tmp_path / "rank0.trace.jsonl").stat().st_size > 0
 
 
+def _install_fake_atom_registry(class_name: str, *, module_name: str = "atom.models.fake"):
+    """Build an in-memory fake ATOM tree with a `_ATOM_SUPPORTED_MODELS`
+    registry that maps `class_name` to a `FakeModel` defined in
+    `module_name`.
+    """
+    import sys
+    import types
+
+    for pkg in ["atom", "atom.plugin", "atom.models"]:
+        if pkg not in sys.modules:
+            mod = types.ModuleType(pkg)
+            mod.__path__ = []
+            sys.modules[pkg] = mod
+
+    if module_name not in sys.modules:
+        leaf = types.ModuleType(module_name)
+        leaf.__path__ = []
+        sys.modules[module_name] = leaf
+    leaf = sys.modules[module_name]
+
+    class FakeAtomModel:
+        called = 0
+
+        def forward(self, x):
+            type(self).called += 1
+            return x * 3
+
+    FakeAtomModel.__module__ = module_name
+    FakeAtomModel.__name__ = class_name
+    setattr(leaf, class_name, FakeAtomModel)
+
+    register = types.ModuleType("atom.plugin.register")
+    register._ATOM_SUPPORTED_MODELS = {class_name: FakeAtomModel}
+    sys.modules["atom.plugin.register"] = register
+
+    return FakeAtomModel
+
+
+def test_inspector_attach_to_atom_architecture(tmp_path):
+    """Registry-based lookup: `_ATOM_SUPPORTED_MODELS` has the class."""
+    step_counter.reset_for_tests()
+    FakeModel = _install_fake_atom_registry("FakeDSV3ForCausalLM")
+
+    inspector = ModelOpInspector.attach_to_atom_architecture(
+        "FakeDSV3ForCausalLM",
+        out_dir=str(tmp_path),
+        mode="trace",
+        flush_every=1,
+    )
+    assert isinstance(inspector, ModelOpInspector)
+
+    _ = FakeModel().forward(torch.randn(4))
+    assert FakeModel.called >= 1
+    assert (tmp_path / "rank0.trace.jsonl").stat().st_size > 0
+
+
+def test_inspector_attach_to_atom_falls_back_to_models_scan(tmp_path):
+    """If `_ATOM_SUPPORTED_MODELS` doesn't have the class, scan
+    `atom.models.*` for it. Mirrors the vLLM/SGLang fallback behavior.
+    """
+    import sys
+    import types
+
+    step_counter.reset_for_tests()
+    for pkg in ["atom", "atom.plugin", "atom.models"]:
+        if pkg not in sys.modules:
+            mod = types.ModuleType(pkg)
+            mod.__path__ = []
+            sys.modules[pkg] = mod
+    sys.modules.pop("atom.plugin.register", None)
+
+    leaf = types.ModuleType("atom.models.exotic")
+    leaf.__path__ = []
+
+    class FakeExoticModel:
+        called = 0
+
+        def forward(self, x):
+            type(self).called += 1
+            return x + 1
+
+    FakeExoticModel.__module__ = "atom.models.exotic"
+    leaf.ExoticForCausalLM = FakeExoticModel
+    sys.modules["atom.models.exotic"] = leaf
+
+    inspector = ModelOpInspector.attach_to_atom_architecture(
+        "ExoticForCausalLM",
+        out_dir=str(tmp_path),
+        mode="trace",
+        flush_every=1,
+    )
+    assert isinstance(inspector, ModelOpInspector)
+
+    _ = FakeExoticModel().forward(torch.randn(4))
+    assert FakeExoticModel.called >= 1
+
+
+def test_plugin_targeted_framework_atom(tmp_path, monkeypatch):
+    """`OPSCOPE_FRAMEWORK=atom` should use the ATOM resolver."""
+    from opscope import plugin
+
+    FakeModel = _install_fake_atom_registry(
+        "FakeDSV3ForCausalLM_PluginPath",
+        module_name="atom.models.fake_plugin",
+    )
+
+    monkeypatch.setenv("OPSCOPE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPSCOPE_MODE", "trace")
+    monkeypatch.setenv("OPSCOPE_TARGET", "FakeDSV3ForCausalLM_PluginPath")
+    monkeypatch.setenv("OPSCOPE_FRAMEWORK", "atom")
+    monkeypatch.setenv("OPSCOPE_FLUSH_EVERY", "1")
+    step_counter.reset_for_tests()
+    plugin.uninstall()
+    try:
+        plugin.install()
+        _ = FakeModel().forward(torch.randn(4))
+    finally:
+        plugin.uninstall()
+    assert (tmp_path / "rank0.trace.jsonl").stat().st_size > 0
+
+
+def test_install_step_hooks_atom_patches_fake_runner():
+    """`install_step_hooks(["atom"])` should patch every `forward`/`step`
+    on the fake ATOM modules and bump the step counter on call.
+    """
+    import sys
+    import types
+
+    step_counter.reset_for_tests()
+    for pkg in ["atom", "atom.model_engine"]:
+        if pkg not in sys.modules:
+            mod = types.ModuleType(pkg)
+            mod.__path__ = []
+            sys.modules[pkg] = mod
+
+    mr = types.ModuleType("atom.model_engine.model_runner")
+
+    class ModelRunner:
+        def forward(self, batch):
+            return batch
+
+        def run_model(self, *a, **kw):
+            return None
+
+    mr.ModelRunner = ModelRunner
+    sys.modules["atom.model_engine.model_runner"] = mr
+
+    le = types.ModuleType("atom.model_engine.llm_engine")
+
+    class LLMEngine:
+        def step(self):
+            return []
+
+    le.LLMEngine = LLMEngine
+    sys.modules["atom.model_engine.llm_engine"] = le
+
+    installed = step_counter.install_step_hooks(["atom"])
+    assert installed is True
+
+    before = step_counter.get_step()
+    ModelRunner().forward(object())
+    LLMEngine().step()
+    after = step_counter.get_step()
+    assert after >= before + 2
+
+
 def test_attach_to_architecture_auto_falls_back_to_sglang(tmp_path):
     step_counter.reset_for_tests()
     FakeModel = _install_fake_framework(

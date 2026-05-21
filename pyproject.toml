@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "opscope"
 version = "0.1.0"
 description = "Capture every PyTorch operator a model runs (name, shapes, dtypes, devices) and turn the result into a deduplicated catalog and parametrized pytest skeletons. Works with vLLM (entry-point plugin), SGLang (PYTHONSTARTUP autoload), and plain PyTorch (programmatic API)."
-keywords = ["pytorch", "vllm", "sglang", "operators", "shapes", "testing", "dispatcher"]
+keywords = ["pytorch", "vllm", "sglang", "atom", "rocm", "aiter", "operators", "shapes", "testing", "dispatcher"]
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [{ name = "general-soln" }]

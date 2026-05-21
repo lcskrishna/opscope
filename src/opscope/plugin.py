@@ -54,7 +54,9 @@ def install() -> None:
 
     from opscope import step_counter
 
-    frameworks_env = os.environ.get("OPSCOPE_STEP_FRAMEWORKS", "vllm,sglang")
+    frameworks_env = os.environ.get(
+        "OPSCOPE_STEP_FRAMEWORKS", "vllm,sglang,atom"
+    )
     frameworks = [f.strip() for f in frameworks_env.split(",") if f.strip()]
     step_counter.install_step_hooks(frameworks)
 

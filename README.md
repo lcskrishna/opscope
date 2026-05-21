@@ -11,12 +11,13 @@ The package is `opscope`, the CLIs are `opscope-merge`,
 `opscope-gen-tests`, `opscope-summary`, and the env-var prefix is
 `OPSCOPE_*`. The vLLM entry point is also registered as `opscope`.
 
-Works with three runtimes out of the box:
+Works with four runtimes out of the box:
 
 | Runtime          | Integration                                        | Capture scope                       |
 | ---------------- | -------------------------------------------------- | ----------------------------------- |
 | **vLLM**         | `vllm.general_plugins` entry point (auto-discovered) | all worker procs, every TP rank     |
 | **SGLang**       | `PYTHONSTARTUP` autoload module                    | server process and any TP workers   |
+| **ATOM** ([ROCm/ATOM](https://github.com/ROCm/ATOM)) | `PYTHONSTARTUP` autoload module                    | server process and any TP workers   |
 | **Plain PyTorch / HF / scripts** | `ModelOpInspector` programmatic API   | whatever scope you wrap             |
 
 The motivating workflow: *"I have a serve command for some model; I want
@@ -130,6 +131,64 @@ PYTHONSTARTUP=$(python -c "import opscope.autoload as a;print(a.__file__)") \
 The merge / gen-tests / summary CLIs are framework-agnostic and consume
 SGLang dumps unchanged.
 
+## Run against an ATOM serve command
+
+[ATOM](https://github.com/ROCm/ATOM) (AiTer Optimized Model) is a
+lightweight vLLM-like inference runtime by ROCm/AMD, optimized around
+AITER kernels. It's structurally similar to SGLang — no entry-point
+plugin system — so OpScope wires in via the same `PYTHONSTARTUP`
+autoload module.
+
+```bash
+bash scripts/run_atom_dsr1_dump.sh deepseek-ai/DeepSeek-R1
+```
+
+The wrapper sets the same `OPSCOPE_*` env vars as the SGLang script plus:
+
+* `OPSCOPE_FRAMEWORK=atom` — resolves `OPSCOPE_TARGET` against ATOM's
+  `_ATOM_SUPPORTED_MODELS` registry (`atom.plugin.register`).
+* `--enforce-eager` — disables ATOM's piecewise `torch.compile` + CUDA
+  graph capture, which is needed for full dispatcher coverage (same
+  caveat as vLLM's `--enforce-eager` and SGLang's `--disable-cuda-graph`).
+
+The bare equivalent without the wrapper:
+
+```bash
+export OPSCOPE_DIR=/tmp/opscope_dumps/atom_dsr1
+export OPSCOPE_MODE=dedup
+export OPSCOPE_FRAMEWORK=atom
+export OPSCOPE_TARGET=DeepseekV3ForCausalLM   # optional; restricts to one model
+PYTHONSTARTUP=$(python -c "import opscope.autoload as a;print(a.__file__)") \
+    python -m atom.entrypoints.openai_server \
+        --model deepseek-ai/DeepSeek-R1 --kv_cache_dtype fp8 -tp 8 \
+        --enforce-eager
+```
+
+### ATOM deployment shapes — what to use when
+
+ATOM can run in three modes, and OpScope handles each one:
+
+| ATOM deployment | What runs the model | OpScope path |
+| --- | --- | --- |
+| **Standalone** (`python -m atom.entrypoints.openai_server …`) | `atom.model_engine.LLMEngine` + `ModelRunner` | This ATOM autoload + wrapper (current section). |
+| **ATOM as vLLM plugin backend** (vLLM general-plugins + `atom.plugin.vllm`) | vLLM workers with ATOM model classes | Existing vLLM entry-point plugin works as-is. Set `OPSCOPE_FRAMEWORK=atom` if you also want `OPSCOPE_TARGET` resolved through ATOM's registry. |
+| **ATOM as SGLang plugin backend** (`atom.plugin.sglang.*`) | SGLang server with `ATOMAttnBackendForSgl` | Existing SGLang `PYTHONSTARTUP` autoload works as-is. Same `OPSCOPE_FRAMEWORK=atom` note. |
+
+ATOM's currently registered architectures (as of ATOM `main`):
+`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`, `Glm4MoeForCausalLM`,
+`DeepseekV3ForCausalLM`, `MiniMaxM2ForCausalLM`, plus (when SGLang is
+the host) `Qwen3NextForCausalLM`, `Qwen3_5ForConditionalGeneration`,
+`Qwen3_5MoeForConditionalGeneration`. Any class in `atom.models.*`
+that's not in the registry can still be targeted by name —
+`_resolve_atom_architecture` falls back to scanning the `atom.models`
+package.
+
+ATOM ships its own PyTorch-profiler integration (`--torch-profiler-dir`,
+`/start_profile`, `tools/parse_trace.py`) for kernel timing. That's
+**complementary** to OpScope: profiler gives you per-kernel wall time;
+OpScope gives you per-op argument-shape signatures suitable for
+generating unit tests.
+
 ## Programmatic API: `ModelOpInspector`
 
 When you want to capture from Python code directly — a notebook, a unit
@@ -170,7 +229,12 @@ ModelOpInspector.attach_to_sglang_architecture(
     "DeepseekV2ForCausalLM", out_dir="/tmp/dumps/sgl_dsv2", mode="dedup",
 )
 
-# Framework-agnostic (probes vLLM, then SGLang)
+# ATOM (https://github.com/ROCm/ATOM)
+ModelOpInspector.attach_to_atom_architecture(
+    "DeepseekV3ForCausalLM", out_dir="/tmp/dumps/atom_dsr1", mode="dedup",
+)
+
+# Framework-agnostic (probes vLLM, then SGLang, then ATOM)
 ModelOpInspector.attach_to_architecture(
     "DeepseekV3ForCausalLM", framework="auto",
     out_dir="/tmp/dumps/x", mode="dedup",
@@ -253,8 +317,8 @@ All knobs are read by the vLLM plugin, the SGLang autoload module, and
 | Variable                    | Default        | Meaning                                                                                   |
 | --------------------------- | -------------- | ----------------------------------------------------------------------------------------- |
 | `OPSCOPE_TARGET`            | unset (global) | If set, only capture this model's forward. Either an **architecture name** (resolved against `OPSCOPE_FRAMEWORK`) or `module.path:ClassName[.method]`. |
-| `OPSCOPE_FRAMEWORK`         | `auto`         | Registry to resolve `OPSCOPE_TARGET` against: `auto` \| `vllm` \| `sglang`.               |
-| `OPSCOPE_STEP_FRAMEWORKS`   | `vllm,sglang`  | Which runtimes' forward entry points to patch for the step counter (controls `OPSCOPE_SKIP_WARMUP_STEPS`). |
+| `OPSCOPE_FRAMEWORK`         | `auto`         | Registry to resolve `OPSCOPE_TARGET` against: `auto` \| `vllm` \| `sglang` \| `atom`.     |
+| `OPSCOPE_STEP_FRAMEWORKS`   | `vllm,sglang,atom` | Which runtimes' forward entry points to patch for the step counter (controls `OPSCOPE_SKIP_WARMUP_STEPS`). |
 
 ## Output format
 
@@ -317,6 +381,7 @@ runtime. Only the integration entry points are framework-specific:
 | ----------------- | --------------------------------------------------- | :---------------------------------: | :----------: |
 | vLLM v0 / v1      | `vllm.general_plugins` entry point (auto-discovered) | yes (vLLM registry)                 | yes (`GPUModelRunner` / `ModelRunner`) |
 | SGLang            | `opscope.autoload` via `PYTHONSTARTUP`      | yes (sglang.srt.models)             | best-effort (`ModelRunner` / `CudaGraphRunner` / `Scheduler`) |
+| ATOM ([ROCm/ATOM](https://github.com/ROCm/ATOM))   | `opscope.autoload` via `PYTHONSTARTUP`              | yes (`atom.plugin.register._ATOM_SUPPORTED_MODELS`) | best-effort (`atom.model_engine.ModelRunner` / `LLMEngine.step`) |
 | HF Transformers / TGI / DeepSpeed-Inference / scripts | `ModelOpInspector` programmatic API                 | manual (`attach_to_model_class`)    | n/a (drive `with capture():` blocks yourself) |
 
 Hardware backends supported by capture: any device PyTorch can target
@@ -332,8 +397,9 @@ package is ROCm-specific.
   the dispatcher, so only un-compiled boundary ops (attention, allreduce,
   custom ops between graph partitions) will appear in the dumps. The
   plugin still runs in compiled mode — you just won't see the inner ops.
-  SGLang's `--disable-cuda-graph` plays the same role and is set in the
-  shipped wrapper.
+  SGLang's `--disable-cuda-graph` and ATOM's `--enforce-eager` (which
+  drops the optimization level to disable piecewise compile + CUDA
+  graphs) play the same role and are set in the shipped wrappers.
 - **HigherOrderOperators** (e.g. `auto_functionalized`, `cond`,
   `while_loop`) are forwarded but not themselves recorded. Regular ops
   invoked inside a HOP's traced subgraph are still captured normally.
@@ -354,10 +420,10 @@ package is ROCm-specific.
 - **Values are never recorded**, only metadata. The generated tests
   start with random inputs of the recorded shape — numeric / golden
   comparisons require user editing.
-- **SGLang step-counter patches are best-effort.** SGLang's internal
-  class layout shifts between versions; if no candidate matches, the
-  step field stays at 0 and `OPSCOPE_SKIP_WARMUP_STEPS` becomes a no-op
-  for SGLang (capture itself still works fine).
+- **SGLang and ATOM step-counter patches are best-effort.** Their
+  internal class layouts shift between versions; if no candidate
+  matches, the `step` field stays at 0 and `OPSCOPE_SKIP_WARMUP_STEPS`
+  becomes a no-op for that runtime (capture itself still works fine).
 
 ## Project layout
 
@@ -368,10 +434,11 @@ opscope/
 ├── scripts/
 │   ├── run_dsr1_tp8_aiter_dump.sh   # vLLM wrapper (DeepSeek-R1 + AITER)
 │   ├── run_sglang_dsr1_dump.sh      # SGLang wrapper (PYTHONSTARTUP, DeepSeek-R1)
+│   ├── run_atom_dsr1_dump.sh        # ATOM wrapper (PYTHONSTARTUP, DeepSeek-R1)
 │   └── sample-output/               # example dumps + catalog + summary
 ├── src/opscope/
 │   ├── __init__.py
-│   ├── autoload.py                  # PYTHONSTARTUP entry for SGLang / scripts
+│   ├── autoload.py                  # PYTHONSTARTUP entry for SGLang / ATOM / scripts
 │   ├── config.py                    # env-var configuration
 │   ├── dispatch_mode.py             # ShapeDumpMode (TorchDispatchMode)
 │   ├── gen_tests.py                 # opscope-gen-tests CLI
@@ -379,7 +446,7 @@ opscope/
 │   ├── merge.py                     # opscope-merge CLI
 │   ├── plugin.py                    # vLLM entry point
 │   ├── signature.py                 # tensor/arg description + dedup key
-│   ├── step_counter.py              # forward-step hooks (vLLM + SGLang)
+│   ├── step_counter.py              # forward-step hooks (vLLM + SGLang + ATOM)
 │   ├── summary.py                   # opscope-summary CLI + helpers
 │   └── writer.py                    # thread-safe per-rank JSONL writer
 └── tests/

@@ -95,14 +95,42 @@ def install_sglang_step_hook() -> bool:
     return patched_any
 
 
+def install_atom_step_hook() -> bool:
+    """Monkey-patch ATOM's model runner / engine so each forward bumps the
+    counter. ATOM is the ROCm AiTer Optimized Model runtime
+    (https://github.com/ROCm/ATOM); its layout is nano-vllm-derived.
+    """
+    global _patched
+
+    candidates: list[tuple[str, str, str]] = [
+        ("atom.model_engine.model_runner", "ModelRunner", "forward"),
+        ("atom.model_engine.model_runner", "ModelRunner", "run_model"),
+        ("atom.model_engine.llm_engine", "LLMEngine", "step"),
+    ]
+
+    patched_any = False
+    for module_path, class_name, method in candidates:
+        if _patch_class(module_path, class_name, method):
+            patched_any = True
+
+    if patched_any:
+        _patched = True
+    else:
+        _logger.info(
+            "opscope: no ATOM runner found to patch; "
+            "step counter will stay at 0 (rely on call ordering)."
+        )
+    return patched_any
+
+
 def install_step_hooks(frameworks: Optional[Iterable[str]] = None) -> bool:
     """Install step hooks for any of the listed frameworks that are present.
 
-    ``frameworks`` defaults to ``("vllm", "sglang")``. Returns True if any
-    hook was installed.
+    ``frameworks`` defaults to ``("vllm", "sglang", "atom")``. Returns True
+    if any hook was installed. Unknown framework names are silently ignored.
     """
     if frameworks is None:
-        frameworks = ("vllm", "sglang")
+        frameworks = ("vllm", "sglang", "atom")
     any_installed = False
     for fw in frameworks:
         fw_lower = fw.strip().lower()
@@ -110,6 +138,8 @@ def install_step_hooks(frameworks: Optional[Iterable[str]] = None) -> bool:
             any_installed = install_vllm_step_hook() or any_installed
         elif fw_lower == "sglang":
             any_installed = install_sglang_step_hook() or any_installed
+        elif fw_lower == "atom":
+            any_installed = install_atom_step_hook() or any_installed
     return any_installed
 
 
